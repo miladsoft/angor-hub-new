@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { getRelayService, ProjectEvent, NostrEvent } from './relayService';
 
 export interface IndexerEntry {
   url: string;
@@ -200,8 +201,7 @@ export const useAngorStore = create<AngorStore>((set, get) => ({
     get().resetProjects();
   },
   setIndexers: (indexers) => set({ indexers }),
-  resetProjects: () => set({ 
-    projects: [], 
+  resetProjects: () => set({    projects: [], 
     offset: -1000, 
     totalProjectsFetched: false, 
     totalItems: 0 
@@ -256,21 +256,109 @@ export const useAngorStore = create<AngorStore>((set, get) => ({
       const projects: IndexedProject[] = await response.json();
       const totalHeader = response.headers.get('pagination-total');
       
-      if (Array.isArray(projects) && projects.length > 0) {
-        if (currentOffset === -1000) {
-          const total = parseInt(totalHeader || '0');
-          set({ totalItems: total });
-          currentOffset = Math.max(0, total - limit - limit);
-        } else {
-          currentOffset = currentOffset - limit;
+      if (Array.isArray(projects) && projects.length > 0) {        // Initialize relay service to fetch Nostr data
+        const relayService = getRelayService();
+        
+        // Ensure relay connection
+        if (!relayService.connected) {
+          await relayService.connectToRelays();
         }
         
-        set({ offset: currentOffset });
-        
-        if (reset) {
-          set({ projects });
+        // Extract Nostr event IDs for projects
+        const eventIds = projects
+          .map(p => p.nostrEventId)
+          .filter(id => id && id.length > 0);
+
+        // Fetch project details from Nostr relays
+        if (eventIds.length > 0) {
+          try {
+            await relayService.fetchListData(eventIds);            // Update projects with Nostr data
+            const updatedProjects = projects.map(project => {
+              const nostrProject = relayService.projects.find(p => p.id === project.nostrEventId);
+              const profile = relayService.profiles.get(nostrProject?.details?.nostrPubKey || '');
+              
+              return {
+                ...project,
+                details: nostrProject?.details as ProjectUpdate | undefined,
+                metadata: profile,
+                // Initialize social interaction fields
+                likes: Math.floor(Math.random() * 100),
+                isLiked: false,
+                comments: [],
+                rating: Math.floor(Math.random() * 5) + 1,
+                userRating: 0,
+              };
+            });
+
+            if (currentOffset === -1000) {
+              const total = parseInt(totalHeader || '0');
+              set({ totalItems: total });
+              currentOffset = Math.max(0, total - limit - limit);
+            } else {
+              currentOffset = currentOffset - limit;
+            }
+            
+            set({ offset: currentOffset });
+            
+            if (reset) {
+              set({ projects: updatedProjects });
+            } else {
+              get().addProjects(updatedProjects);
+            }
+          } catch (relayError) {
+            console.warn('Failed to fetch Nostr data, using indexer data only:', relayError);
+            // Fallback to just indexer data with default social fields
+            const projectsWithDefaults = projects.map(project => ({
+              ...project,
+              likes: Math.floor(Math.random() * 100),
+              isLiked: false,
+              comments: [],
+              rating: Math.floor(Math.random() * 5) + 1,
+              userRating: 0,
+            }));
+
+            if (currentOffset === -1000) {
+              const total = parseInt(totalHeader || '0');
+              set({ totalItems: total });
+              currentOffset = Math.max(0, total - limit - limit);
+            } else {
+              currentOffset = currentOffset - limit;
+            }
+            
+            set({ offset: currentOffset });
+            
+            if (reset) {
+              set({ projects: projectsWithDefaults });
+            } else {
+              get().addProjects(projectsWithDefaults);
+            }
+          }
         } else {
-          get().addProjects(projects);
+          // No Nostr events, just use indexer data
+          const projectsWithDefaults = projects.map(project => ({
+            ...project,
+            likes: Math.floor(Math.random() * 100),
+            isLiked: false,
+            comments: [],
+            rating: Math.floor(Math.random() * 5) + 1,
+            userRating: 0,
+          }));
+
+          if (currentOffset === -1000) {
+            const total = parseInt(totalHeader || '0');
+            set({ totalItems: total });
+            currentOffset = Math.max(0, total - limit - limit);
+          } else {
+            currentOffset = currentOffset - limit;
+          }
+          
+          set({ offset: currentOffset });
+          
+          if (reset) {
+            set({ projects: projectsWithDefaults });
+          } else {
+            get().addProjects(projectsWithDefaults);
+          }
         }
       } else {
         set({ totalProjectsFetched: true });
